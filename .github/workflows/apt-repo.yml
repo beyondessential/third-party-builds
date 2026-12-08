@@ -290,10 +290,6 @@ jobs:
       - name: Install packages from repository
         run: |
           sudo apt-get install -y aardvark-dns buildah caddy crun kopia krun netavark passt podman upki bestool bestool-{psql,alertd} algae
-          # seedling recommends jool-dkms (a DKMS kernel-module build) and btrfs-progs;
-          # skip recommends here so the smoke test does not depend on the runner kernel
-          # having headers for the DKMS build. Real installs pull the recommends.
-          sudo apt-get install -y --no-install-recommends seedling
 
       - name: Verify installations
         run: |
@@ -315,6 +311,16 @@ jobs:
           bestool-psql -h
           bestool-alertd -h
           algae --version
+
+      # seedling conflicts with bestool-alertd (it takes over that daemon's work),
+      # so it goes in after bestool-alertd has been checked, and apt removes it.
+      - name: Install and verify seedling
+        run: |
+          # seedling recommends jool-dkms (a DKMS kernel-module build) and btrfs-progs;
+          # skip recommends here so the smoke test does not depend on the runner kernel
+          # having headers for the DKMS build. Real installs pull the recommends.
+          sudo apt-get install -y --no-install-recommends seedling
+          set -x
           seedling --version
           seedling-ctl --version
           seedling-web --version
@@ -379,8 +385,6 @@ jobs:
           apt-get update
           apt-get install -y aardvark-dns buildah caddy crun kopia krun netavark passt podman upki \
             bestool bestool-psql bestool-alertd algae
-          # seedling: skip recommends (jool-dkms/btrfs-progs) in this smoke test.
-          apt-get install -y --no-install-recommends seedling
           /usr/local/libexec/podman/aardvark-dns --version
           buildah --version
           caddy version
@@ -398,6 +402,9 @@ jobs:
           bestool-psql -h
           bestool-alertd -h
           algae --version
+          # seedling conflicts with bestool-alertd, so it goes in after that check.
+          # Skip recommends (jool-dkms/btrfs-progs) in this smoke test.
+          apt-get install -y --no-install-recommends seedling
           seedling --version
           seedling-ctl --version
           seedling-web --version

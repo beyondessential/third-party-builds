@@ -42,8 +42,21 @@ Notably, builds may disappear or change at any moment without notice.
 
 We provide a custom APT repository for our tools, including these.
 
+The repository is signed with this key, published at <https://tools.ops.tamanu.io/apt/bes-tools.gpg.key> (and in this repository as [`apt.pub`](./apt.pub)):
+
+```
+pub   ed25519 2025-11-26 [SCA]
+      5EC6 9450 4890 5D82 69D9  E5EE 1AA1 3D25 168D C883
+uid                      BES Third Party Builds <security@bes.au>
+```
+
+The key is downloaded from the same host the repository is served from, so downloading it proves nothing on its own. Check the fingerprint `gpg --show-keys` prints against the one above before trusting it:
+
 ```bash
-curl -fsSL https://tools.ops.tamanu.io/apt/bes-tools.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/bes-tools.gpg
+curl -fsSL https://tools.ops.tamanu.io/apt/bes-tools.gpg.key -o bes-tools.key
+gpg --show-keys bes-tools.key
+# compare with 5EC6 9450 4890 5D82 69D9  E5EE 1AA1 3D25 168D C883, then:
+sudo gpg --dearmor -o /etc/apt/keyrings/bes-tools.gpg bes-tools.key
 echo "deb [signed-by=/etc/apt/keyrings/bes-tools.gpg] https://tools.ops.tamanu.io/apt stable main" | sudo tee /etc/apt/sources.list.d/bes-tools.list
 sudo tee /etc/apt/preferences.d/bes-tools <<EOF
 Package: *
@@ -59,6 +72,7 @@ sudo apt-get install aardvark-dns buildah caddy crun kopia netavark passt podman
 
 - bestool: <https://github.com/beyondessential/bestool>
 - Seedling: <https://github.com/beyondessential/seedling>
+- bliti: <https://github.com/beyondessential/bliti> (arm64 only, Ubuntu 26.04 or later). Each version is collected only once its build provenance attestation shows it came from bliti's release workflow at that version's tag ([`verify-bliti-attestation.sh`](./scripts/verify-bliti-attestation.sh)).
 
 ## Builds
 

@@ -11,7 +11,8 @@
 # network drop -> just run `build` again and it continues.
 #
 # Prerequisites (host): aws CLI v2 with a working SSO profile, gpg with the repo
-# signing key imported (build only), rootful podman (sudo).
+# signing key imported (build only), rootful podman (sudo), and for bliti's
+# attestations a GitHub token in GH_TOKEN or from a logged-in gh (build only).
 #
 # Usage:
 #   GPG_KEY_ID=<id> AWS_PROFILE=<...:WriteAccess> scripts/rebuild-apt-repo.sh build
@@ -45,7 +46,7 @@ list_candidates() { # $1 = target triple component (x86_64 | aarch64)
     aws s3 ls "s3://$BUCKET/$dir/" --recursive | awk '{print $4}' \
       | grep -E "(^|/)$dir/.*-${target}-unknown-linux-gnu35-.*\.deb$" || true
   done
-  for dir in caddy kopia upki bestool algae seedling; do
+  for dir in caddy kopia upki bestool algae seedling bliti; do
     aws s3 ls "s3://$BUCKET/$dir/" --recursive | awk '{print $4}' \
       | grep -E "(^|/)$dir/.*-${target}-.*\.deb$" || true
   done
@@ -71,6 +72,8 @@ build() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
   local keyfile="$tmp/key.asc"
   gpg --export-secret-keys --armor "$GPG_KEY_ID" > "$keyfile" || die "could not export signing key"
+  # The worker reads bliti's attestations with it (verify-bliti-attestation.sh).
+  local gh_token=${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}
 
   touch "$MARKER"
   if [ "${FRESH:-0}" = 1 ]; then
@@ -88,6 +91,9 @@ build() {
     total=$(wc -l < "$tmp/cand"); remaining=$(wc -l < "$tmp/remaining"); have=$((total - remaining))
     log "=== $arch ($target): $total candidates, $have already done, $remaining to do ==="
     [ "$remaining" -eq 0 ] && { log "  $arch: nothing to do"; continue; }
+    if grep -q '^bliti/' "$tmp/remaining" && [ -z "$gh_token" ]; then
+      die "bliti packages need a GitHub token to check their attestations: set GH_TOKEN or run gh auth login"
+    fi
 
     rm -f "$tmp"/batch-*
     split -l "$BATCH" -d "$tmp/remaining" "$tmp/batch-"
@@ -100,6 +106,7 @@ build() {
       aws configure export-credentials --format env-no-export > "$tmp/creds.env" \
         || die "cred export failed (SSO session expired? run: aws-sso login -S BES)"
       echo "AWS_DEFAULT_REGION=$REGION" >> "$tmp/creds.env"
+      [ -z "$gh_token" ] || echo "GH_TOKEN=$gh_token" >> "$tmp/creds.env"
 
       # Mount the batch key-list read-only; the worker stages inside the
       # container (nothing root-owned is written to a host mount).

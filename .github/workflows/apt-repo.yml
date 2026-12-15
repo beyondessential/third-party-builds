@@ -41,6 +41,8 @@ jobs:
         run: bash scripts/test/repack-to-xz.test.sh
       - name: select-new-debs helper
         run: bash scripts/test/select-new-debs.test.sh
+      - name: verify-bliti-attestation helper
+        run: bash scripts/test/verify-bliti-attestation.test.sh
 
   # PR-only: exercise the REAL publish path (repack + deb-s3 upload + the
   # snapshot S3->S3 copy form) against a mock S3 (LocalStack), so gem-version,
@@ -173,9 +175,12 @@ jobs:
         id: publish
         env:
           GPG_KEY_ID: ${{ vars.GPG_KEY_ID }}
+          # Reads bliti's attestations (a public repository's) for verify-bliti-attestation.sh.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          chmod +x scripts/repack-to-xz.sh scripts/select-new-debs.sh
+          chmod +x scripts/repack-to-xz.sh scripts/select-new-debs.sh scripts/verify-bliti-attestation.sh
+          : > held-back.txt
 
           # Current ingested-keys marker. Distinguish "not present yet" (genuine
           # first run / post-rebuild -> start empty) from a transient download
@@ -197,7 +202,7 @@ jobs:
               aws s3 ls "s3://bes-ops-tools/$dir/" --recursive \
                 | awk '{print $4}' | grep -E "(^|/)$dir/.*-${target}-unknown-linux-gnu35-.*\.deb$" >> candidates.txt || true
             done
-            for dir in caddy kopia upki bestool algae seedling; do
+            for dir in caddy kopia upki bestool algae seedling bliti; do
               aws s3 ls "s3://bes-ops-tools/$dir/" --recursive \
                 | awk '{print $4}' | grep -E "(^|/)$dir/.*-${target}-.*\.deb$" >> candidates.txt || true
             done
@@ -218,11 +223,26 @@ jobs:
             while IFS= read -r key; do
               [ -n "$key" ] || continue
               aws s3 cp "s3://bes-ops-tools/$key" "src.deb" --no-progress
+              # bliti shares bestool's upload role, so only its attestation shows a
+              # file under bliti/ is a bliti release. One that fails is held back:
+              # not signed, not marked ingested (so it is checked again next run),
+              # and the run fails once everything else is published.
+              if [[ $key == bliti/* ]] && ! scripts/verify-bliti-attestation.sh "$key" src.deb; then
+                echo "::error::held back $key: its build provenance attestation did not verify"
+                echo "$key" >> held-back.txt
+                rm -f src.deb
+                continue
+              fi
               scripts/repack-to-xz.sh src.deb "staged/$arch/$(printf '%04d' "$i")-$(basename "$key")"
               rm -f src.deb
               echo "$key" >> ingested-keys.txt
               i=$((i + 1))
             done <<< "$newkeys"
+
+            if [ "$i" -eq 0 ]; then
+              echo "no $arch packages to publish"
+              return 0
+            fi
 
             deb-s3 upload \
               --bucket bes-ops-tools --prefix apt \
@@ -256,6 +276,7 @@ jobs:
           # Invalidate CloudFront only when something actually changed (a publish
           # or a Label restore) — not on a pure no-op run.
           echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "held_back=$(wc -l < held-back.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Clear CloudFront cache
         if: steps.publish.outputs.changed == '1'
@@ -263,6 +284,17 @@ jobs:
           aws cloudfront create-invalidation \
             --distribution-id=EDAG0UBS1MN74 \
             --paths '/apt/*'
+
+      # Last, so the packages that did verify are published and served first. A
+      # held-back package stays in the bucket and fails every run until someone
+      # removes it.
+      - name: Fail on held-back packages
+        if: steps.publish.outputs.held_back != '0'
+        env:
+          HELD_BACK: ${{ steps.publish.outputs.held_back }}
+        run: |
+          echo "::error::$HELD_BACK package(s) held back because their attestation did not verify; see the publish step"
+          exit 1
 
   test-repo:
     needs: generate-repo
@@ -408,6 +440,17 @@ jobs:
           seedling --version
           seedling-ctl --version
           seedling-web --version
+          # bliti is arm64 only and needs systemd-resolved 258, so it installs on
+          # 26.04 and not 24.04 or Debian. Until its first release is collected
+          # there is nothing to install, so say so rather than fail every run.
+          if [ "$(dpkg --print-architecture)" = arm64 ]; then
+            if apt-cache show bliti >/dev/null 2>&1; then
+              apt-get install -y bliti
+              bliti --version
+            else
+              echo "::warning::bliti is not in BES Tools yet; skipping its install check"
+            fi
+          fi
           EOF
 
   test-repo-debian-12:
